@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<metadata>
+    <name>Replay Studio | 单局回放</name>
+    <directory>replay_studio</directory>
+    <description>单人新局自动录制。F6 打开回放库，PgUp / PgDn 选局，F7 两次确认重放。回放中 Esc 暂停后按 F8 接管，F9 手动保存。请使用与原局相同的难度。</description>
+    <version>1.0.0</version>
+    <visibility>Private</visibility>
+    <tag id="Lua"/>
+</metadata>

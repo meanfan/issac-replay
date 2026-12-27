@@ -1,0 +1,104 @@
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the current version from main
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.package.outputs.tag }}
+      archive: ${{ steps.package.outputs.archive }}
+      publish: ${{ steps.mode.outputs.publish }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check Lua 5.3 syntax
+        run: |
+          if ! command -v luac5.3 >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install --no-install-recommends -y lua5.3
+          fi
+          find replay_studio -name '*.lua' -print0 | xargs -0 -n1 luac5.3 -p
+      - name: Check PowerShell syntax
+        shell: pwsh
+        run: |
+          foreach ($file in @('ReplayFiles.ps1', 'tools/sign-release.ps1')) {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile(
+              (Resolve-Path $file).Path, [ref]$null, [ref]$errors)
+            if ($errors) { throw ($errors | Out-String) }
+          }
+      - name: Package mod and Windows tools
+        id: package
+        run: python3 tools/build.py
+      - name: Select release builds
+        id: mode
+        env:
+          RELEASE: ${{ github.repository == 'meanfan/issac-replay' && ((github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release v')))) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish)) }}
+        run: echo "publish=$RELEASE" >> "$GITHUB_OUTPUT"
+      - name: Verify release archive
+        if: steps.mode.outputs.publish == 'true'
+        env:
+          TAG: ${{ steps.package.outputs.tag }}
+          ARCHIVE: ${{ steps.package.outputs.archive }}
+        run: |
+          openssl dgst -sha256 -verify .github/release-public.pem \
+            -signature ".github/releases/$TAG.sig" "dist/$ARCHIVE"
+          cp ".github/releases/$TAG.sig" "dist/$ARCHIVE.sig"
+          cp .github/release-public.pem dist/
+      - name: Upload build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ReplayStudio-${{ steps.package.outputs.tag }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    needs: build
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency: release-${{ needs.build.outputs.tag }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ReplayStudio-${{ needs.build.outputs.tag }}
+          path: dist
+      - name: Publish GitHub Release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+          ARCHIVE: ${{ needs.build.outputs.archive }}
+        run: |
+          sha256sum -c SHA256SUMS.txt
+          openssl dgst -sha256 -verify release-public.pem -signature "$ARCHIVE.sig" "$ARCHIVE"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists. Keeping existing assets."
+          else
+            gh release create "$TAG" --target "$GITHUB_SHA" \
+              --title "Replay Studio $TAG" \
+              --notes "下载 **$ARCHIVE**，解压后将 \`replay_studio\` 复制到游戏的 \`mods\` 目录。离线单人新局自动录制。F6 选择录像，F7 两次确认重放，Esc 暂停后按 F8 接管。回放会替换当前对局，请先保存需要的进度。" \
+              "$ARCHIVE" "$ARCHIVE.sig" SHA256SUMS.txt release-public.pem
+          fi
+          gh release view "$TAG" --json url,assets --jq '.url, (.assets[].name)' | tee -a "$GITHUB_STEP_SUMMARY"
